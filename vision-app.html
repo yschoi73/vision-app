@@ -1,0 +1,707 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>실시간 객체 감지</title>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd"></script>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  :root {
+    --bg: #0a0a0f;
+    --surface: #12121a;
+    --border: #1e1e2e;
+    --text: #e8e8f0;
+    --text-dim: #6b6b80;
+    --accent: #00e5a0;
+    --accent-dim: rgba(0, 229, 160, 0.15);
+    --danger: #ff4d6a;
+    --warning: #ffb347;
+  }
+
+  body {
+    font-family: 'Outfit', sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    height: 100dvh;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* Header */
+  .header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    z-index: 10;
+  }
+
+  .header-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .logo {
+    width: 32px;
+    height: 32px;
+    background: linear-gradient(135deg, var(--accent), #00b880);
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 16px;
+  }
+
+  .header h1 {
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: -0.3px;
+  }
+
+  .status-badge {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 20px;
+    font-size: 11px;
+    font-weight: 500;
+    font-family: 'JetBrains Mono', monospace;
+    background: var(--accent-dim);
+    color: var(--accent);
+    transition: all 0.3s;
+  }
+
+  .status-badge.loading {
+    background: rgba(255, 179, 71, 0.15);
+    color: var(--warning);
+  }
+
+  .status-badge.error {
+    background: rgba(255, 77, 106, 0.15);
+    color: var(--danger);
+  }
+
+  .status-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+    animation: pulse 1.5s infinite;
+  }
+
+  @keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
+  }
+
+  /* Camera view */
+  .camera-container {
+    flex: 1;
+    position: relative;
+    overflow: hidden;
+    background: #000;
+  }
+
+  video, canvas {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  canvas {
+    z-index: 2;
+  }
+
+  /* Loading overlay */
+  .loading-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    background: var(--bg);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 20px;
+    transition: opacity 0.5s, visibility 0.5s;
+  }
+
+  .loading-overlay.hidden {
+    opacity: 0;
+    visibility: hidden;
+  }
+
+  .loader {
+    width: 48px;
+    height: 48px;
+    border: 3px solid var(--border);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+
+  @keyframes spin {
+    to { transform: rotate(360deg); }
+  }
+
+  .loading-text {
+    font-size: 14px;
+    color: var(--text-dim);
+    text-align: center;
+    line-height: 1.6;
+  }
+
+  .loading-text strong {
+    color: var(--text);
+    display: block;
+    font-size: 16px;
+    margin-bottom: 4px;
+  }
+
+  /* Stats bar */
+  .stats-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-around;
+    padding: 10px 16px;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    z-index: 10;
+  }
+
+  .stat-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .stat-value {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 18px;
+    font-weight: 600;
+    color: var(--accent);
+  }
+
+  .stat-label {
+    font-size: 10px;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+  }
+
+  /* Detection list */
+  .detection-panel {
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    padding: 10px 16px 16px;
+    max-height: 140px;
+    overflow-y: auto;
+    z-index: 10;
+  }
+
+  .detection-panel-title {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    color: var(--text-dim);
+    margin-bottom: 8px;
+  }
+
+  .detection-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .detection-tag {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    background: var(--accent-dim);
+    border: 1px solid rgba(0, 229, 160, 0.2);
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 500;
+    animation: fadeIn 0.3s ease;
+  }
+
+  @keyframes fadeIn {
+    from { opacity: 0; transform: scale(0.9); }
+    to { opacity: 1; transform: scale(1); }
+  }
+
+  .detection-tag .conf {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    color: var(--accent);
+    opacity: 0.7;
+  }
+
+  .no-detection {
+    font-size: 12px;
+    color: var(--text-dim);
+    font-style: italic;
+  }
+
+  /* Controls */
+  .controls {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding: 12px 16px;
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    z-index: 10;
+  }
+
+  .btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 10px 20px;
+    border: none;
+    border-radius: 10px;
+    font-family: 'Outfit', sans-serif;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.2s;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .btn:active {
+    transform: scale(0.96);
+  }
+
+  .btn-primary {
+    background: var(--accent);
+    color: var(--bg);
+    flex: 1;
+    max-width: 200px;
+  }
+
+  .btn-secondary {
+    background: var(--border);
+    color: var(--text);
+  }
+
+  .btn-icon {
+    width: 42px;
+    height: 42px;
+    padding: 0;
+    border-radius: 10px;
+  }
+
+  .btn:disabled {
+    opacity: 0.4;
+    pointer-events: none;
+  }
+
+  /* Color coding for detection boxes */
+  .color-person { color: #00e5a0; }
+  .color-vehicle { color: #4dabf7; }
+  .color-animal { color: #ffd43b; }
+  .color-food { color: #ff6b6b; }
+  .color-object { color: #da77f2; }
+
+  /* Error state */
+  .error-message {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    padding: 32px;
+    text-align: center;
+    background: var(--bg);
+  }
+
+  .error-message .icon {
+    font-size: 48px;
+  }
+
+  .error-message p {
+    color: var(--text-dim);
+    font-size: 14px;
+    line-height: 1.6;
+  }
+
+  /* Scrollbar */
+  ::-webkit-scrollbar { width: 4px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+</style>
+</head>
+<body>
+
+<!-- Header -->
+<div class="header">
+  <div class="header-left">
+    <div class="logo">👁</div>
+    <h1>실시간 객체 감지</h1>
+  </div>
+  <div class="status-badge loading" id="statusBadge">
+    <div class="status-dot"></div>
+    <span id="statusText">준비 중</span>
+  </div>
+</div>
+
+<!-- Camera -->
+<div class="camera-container">
+  <video id="video" autoplay playsinline muted></video>
+  <canvas id="canvas"></canvas>
+
+  <div class="loading-overlay" id="loadingOverlay">
+    <div class="loader"></div>
+    <div class="loading-text">
+      <strong>AI 모델 로딩 중...</strong>
+      COCO-SSD 모델을 다운로드하고 있습니다<br>
+      처음 실행 시 약 10~20초 소요
+    </div>
+  </div>
+
+  <div class="error-message" id="errorMessage" style="display: none;">
+    <div class="icon">📷</div>
+    <p id="errorText">카메라 접근 권한이 필요합니다.<br>브라우저 설정에서 카메라를 허용해주세요.</p>
+    <button class="btn btn-primary" onclick="init()">다시 시도</button>
+  </div>
+</div>
+
+<!-- Stats -->
+<div class="stats-bar">
+  <div class="stat-item">
+    <div class="stat-value" id="fpsValue">--</div>
+    <div class="stat-label">FPS</div>
+  </div>
+  <div class="stat-item">
+    <div class="stat-value" id="objectCount">0</div>
+    <div class="stat-label">감지된 객체</div>
+  </div>
+  <div class="stat-item">
+    <div class="stat-value" id="inferenceTime">--</div>
+    <div class="stat-label">추론(ms)</div>
+  </div>
+</div>
+
+<!-- Detection Panel -->
+<div class="detection-panel">
+  <div class="detection-panel-title">감지 목록</div>
+  <div class="detection-list" id="detectionList">
+    <div class="no-detection">카메라를 시작하면 객체가 표시됩니다</div>
+  </div>
+</div>
+
+<!-- Controls -->
+<div class="controls">
+  <button class="btn btn-secondary btn-icon" id="flipBtn" onclick="flipCamera()" disabled title="카메라 전환">
+    🔄
+  </button>
+  <button class="btn btn-primary" id="startBtn" onclick="toggleDetection()">
+    ▶ 시작하기
+  </button>
+  <button class="btn btn-secondary btn-icon" id="screenshotBtn" onclick="takeScreenshot()" disabled title="스크린샷">
+    📸
+  </button>
+</div>
+
+<script>
+  // ---- State ----
+  let model = null;
+  let video = null;
+  let canvas = null;
+  let ctx = null;
+  let isRunning = false;
+  let animFrameId = null;
+  let facingMode = 'environment'; // 후면 카메라 기본
+  let stream = null;
+
+  // FPS tracking
+  let frameCount = 0;
+  let lastFpsTime = performance.now();
+  let currentFps = 0;
+
+  // Korean label map
+  const labelKo = {
+    person: '사람', bicycle: '자전거', car: '자동차', motorcycle: '오토바이',
+    airplane: '비행기', bus: '버스', train: '기차', truck: '트럭', boat: '보트',
+    'traffic light': '신호등', 'fire hydrant': '소화전', 'stop sign': '정지 표지판',
+    'parking meter': '주차 미터기', bench: '벤치', bird: '새', cat: '고양이',
+    dog: '개', horse: '말', sheep: '양', cow: '소', elephant: '코끼리',
+    bear: '곰', zebra: '얼룩말', giraffe: '기린', backpack: '백팩',
+    umbrella: '우산', handbag: '핸드백', tie: '넥타이', suitcase: '여행가방',
+    frisbee: '프리스비', skis: '스키', snowboard: '스노보드', 'sports ball': '공',
+    kite: '연', 'baseball bat': '야구 배트', 'baseball glove': '야구 글러브',
+    skateboard: '스케이트보드', surfboard: '서핑보드', 'tennis racket': '테니스 라켓',
+    bottle: '병', 'wine glass': '와인잔', cup: '컵', fork: '포크',
+    knife: '나이프', spoon: '숟가락', bowl: '그릇', banana: '바나나',
+    apple: '사과', sandwich: '샌드위치', orange: '오렌지', broccoli: '브로콜리',
+    carrot: '당근', 'hot dog': '핫도그', pizza: '피자', donut: '도넛',
+    cake: '케이크', chair: '의자', couch: '소파', 'potted plant': '화분',
+    bed: '침대', 'dining table': '식탁', toilet: '변기', tv: 'TV',
+    laptop: '노트북', mouse: '마우스', remote: '리모컨', keyboard: '키보드',
+    'cell phone': '스마트폰', microwave: '전자레인지', oven: '오븐',
+    toaster: '토스터', sink: '싱크대', refrigerator: '냉장고', book: '책',
+    clock: '시계', vase: '꽃병', scissors: '가위', 'teddy bear': '테디베어',
+    'hair drier': '드라이기', toothbrush: '칫솔'
+  };
+
+  // Category colors
+  const categoryColor = (cls) => {
+    const vehicles = ['bicycle','car','motorcycle','airplane','bus','train','truck','boat'];
+    const animals = ['bird','cat','dog','horse','sheep','cow','elephant','bear','zebra','giraffe'];
+    const foods = ['banana','apple','sandwich','orange','broccoli','carrot','hot dog','pizza','donut','cake'];
+    if (cls === 'person') return '#00e5a0';
+    if (vehicles.includes(cls)) return '#4dabf7';
+    if (animals.includes(cls)) return '#ffd43b';
+    if (foods.includes(cls)) return '#ff6b6b';
+    return '#da77f2';
+  };
+
+  // ---- Init ----
+  async function init() {
+    video = document.getElementById('video');
+    canvas = document.getElementById('canvas');
+    ctx = canvas.getContext('2d');
+
+    document.getElementById('errorMessage').style.display = 'none';
+    document.getElementById('loadingOverlay').classList.remove('hidden');
+    setStatus('loading', '모델 로딩');
+
+    try {
+      // Load model
+      model = await cocoSsd.load({ base: 'lite_mobilenet_v2' });
+      console.log('Model loaded');
+
+      // Start camera
+      await startCamera();
+
+      document.getElementById('loadingOverlay').classList.add('hidden');
+      setStatus('ready', '대기 중');
+      document.getElementById('startBtn').disabled = false;
+      document.getElementById('flipBtn').disabled = false;
+
+    } catch (err) {
+      console.error(err);
+      document.getElementById('loadingOverlay').classList.add('hidden');
+      document.getElementById('errorMessage').style.display = 'flex';
+      document.getElementById('errorText').textContent =
+        err.name === 'NotAllowedError'
+          ? '카메라 접근 권한이 필요합니다.\n브라우저 설정에서 카메라를 허용해주세요.'
+          : `오류 발생: ${err.message}`;
+      setStatus('error', '오류');
+    }
+  }
+
+  async function startCamera() {
+    if (stream) {
+      stream.getTracks().forEach(t => t.stop());
+    }
+
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: facingMode,
+        width: { ideal: 640 },
+        height: { ideal: 480 }
+      },
+      audio: false
+    });
+
+    video.srcObject = stream;
+    await new Promise(r => video.onloadedmetadata = r);
+    video.play();
+
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+  }
+
+  // ---- Detection loop ----
+  async function detect() {
+    if (!isRunning || !model) return;
+
+    const t0 = performance.now();
+    const predictions = await model.detect(video, 20, 0.4);
+    const inferMs = Math.round(performance.now() - t0);
+
+    // Clear and draw
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    predictions.forEach(pred => {
+      const [x, y, w, h] = pred.bbox;
+      const color = categoryColor(pred.class);
+      const label = labelKo[pred.class] || pred.class;
+      const conf = Math.round(pred.score * 100);
+
+      // Box
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(x, y, w, h);
+
+      // Corner accents
+      const cornerLen = Math.min(16, w * 0.2, h * 0.2);
+      ctx.lineWidth = 4;
+      // Top-left
+      ctx.beginPath(); ctx.moveTo(x, y + cornerLen); ctx.lineTo(x, y); ctx.lineTo(x + cornerLen, y); ctx.stroke();
+      // Top-right
+      ctx.beginPath(); ctx.moveTo(x + w - cornerLen, y); ctx.lineTo(x + w, y); ctx.lineTo(x + w, y + cornerLen); ctx.stroke();
+      // Bottom-left
+      ctx.beginPath(); ctx.moveTo(x, y + h - cornerLen); ctx.lineTo(x, y + h); ctx.lineTo(x + cornerLen, y + h); ctx.stroke();
+      // Bottom-right
+      ctx.beginPath(); ctx.moveTo(x + w - cornerLen, y + h); ctx.lineTo(x + w, y + h); ctx.lineTo(x + w, y + h - cornerLen); ctx.stroke();
+
+      // Label background
+      const text = `${label} ${conf}%`;
+      ctx.font = '600 13px Outfit, sans-serif';
+      const textW = ctx.measureText(text).width;
+      const labelH = 22;
+      const labelY = y > labelH + 4 ? y - labelH - 4 : y;
+
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.roundRect(x, labelY, textW + 12, labelH, 4);
+      ctx.fill();
+
+      // Label text
+      ctx.fillStyle = '#0a0a0f';
+      ctx.fillText(text, x + 6, labelY + 15);
+    });
+
+    // Update FPS
+    frameCount++;
+    const now = performance.now();
+    if (now - lastFpsTime >= 1000) {
+      currentFps = frameCount;
+      frameCount = 0;
+      lastFpsTime = now;
+      document.getElementById('fpsValue').textContent = currentFps;
+    }
+
+    // Update stats
+    document.getElementById('objectCount').textContent = predictions.length;
+    document.getElementById('inferenceTime').textContent = inferMs;
+
+    // Update detection list
+    updateDetectionList(predictions);
+
+    animFrameId = requestAnimationFrame(detect);
+  }
+
+  function updateDetectionList(predictions) {
+    const listEl = document.getElementById('detectionList');
+
+    if (predictions.length === 0) {
+      listEl.innerHTML = '<div class="no-detection">감지된 객체 없음</div>';
+      return;
+    }
+
+    // Aggregate
+    const counts = {};
+    predictions.forEach(p => {
+      const label = labelKo[p.class] || p.class;
+      if (!counts[label]) counts[label] = { count: 0, maxScore: 0, color: categoryColor(p.class) };
+      counts[label].count++;
+      counts[label].maxScore = Math.max(counts[label].maxScore, p.score);
+    });
+
+    listEl.innerHTML = Object.entries(counts).map(([label, info]) => {
+      const countStr = info.count > 1 ? ` ×${info.count}` : '';
+      return `<div class="detection-tag" style="border-color: ${info.color}30; background: ${info.color}15;">
+        <span>${label}${countStr}</span>
+        <span class="conf" style="color: ${info.color}">${Math.round(info.maxScore * 100)}%</span>
+      </div>`;
+    }).join('');
+  }
+
+  // ---- Controls ----
+  function toggleDetection() {
+    const btn = document.getElementById('startBtn');
+    const ssBtn = document.getElementById('screenshotBtn');
+
+    if (!isRunning) {
+      isRunning = true;
+      btn.innerHTML = '⏸ 일시정지';
+      ssBtn.disabled = false;
+      setStatus('active', '감지 중');
+      detect();
+    } else {
+      isRunning = false;
+      if (animFrameId) cancelAnimationFrame(animFrameId);
+      btn.innerHTML = '▶ 시작하기';
+      setStatus('ready', '일시정지');
+    }
+  }
+
+  async function flipCamera() {
+    facingMode = facingMode === 'environment' ? 'user' : 'environment';
+    try {
+      await startCamera();
+    } catch {
+      facingMode = facingMode === 'environment' ? 'user' : 'environment';
+    }
+  }
+
+  function takeScreenshot() {
+    const tempCanvas = document.createElement('canvas');
+    tempCanvas.width = video.videoWidth;
+    tempCanvas.height = video.videoHeight;
+    const tempCtx = tempCanvas.getContext('2d');
+
+    // Draw video
+    tempCtx.drawImage(video, 0, 0);
+    // Draw detection overlay
+    tempCtx.drawImage(canvas, 0, 0);
+
+    // Watermark
+    tempCtx.fillStyle = 'rgba(0,0,0,0.5)';
+    tempCtx.fillRect(0, tempCanvas.height - 28, tempCanvas.width, 28);
+    tempCtx.fillStyle = '#fff';
+    tempCtx.font = '12px Outfit, sans-serif';
+    tempCtx.fillText(`실시간 객체 감지 · ${new Date().toLocaleString('ko-KR')}`, 8, tempCanvas.height - 9);
+
+    // Download
+    const link = document.createElement('a');
+    link.download = `detection_${Date.now()}.png`;
+    link.href = tempCanvas.toDataURL('image/png');
+    link.click();
+  }
+
+  function setStatus(type, text) {
+    const badge = document.getElementById('statusBadge');
+    const statusText = document.getElementById('statusText');
+    badge.className = 'status-badge';
+    if (type === 'loading') badge.classList.add('loading');
+    else if (type === 'error') badge.classList.add('error');
+    else if (type === 'active') badge.className = 'status-badge';
+    statusText.textContent = text;
+  }
+
+  // Auto-init
+  window.addEventListener('DOMContentLoaded', init);
+
+  // Cleanup
+  window.addEventListener('beforeunload', () => {
+    if (stream) stream.getTracks().forEach(t => t.stop());
+  });
+</script>
+</body>
+</html>
